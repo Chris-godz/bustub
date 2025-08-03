@@ -19,6 +19,8 @@
 /** @brief Total bucket size. */
 #define TOTAL_BUCKET_SIZE (DENSE_BUCKET_SIZE + OVERFLOW_BUCKET_SIZE)
 
+#define BITSET_CAPACITY 64
+
 namespace bustub {
 
 template <typename KeyType>
@@ -83,6 +85,7 @@ class HyperLogLogPresto {
   uint64_t cardinality_;
 
   // TODO(student) - can add more data structures as required
+  int16_t n_leading_bits_;
 };
 
 }  // namespace bustub

@@ -83,6 +83,8 @@ class HyperLogLog {
   size_t cardinality_;
 
   /** @todo (student) can add their data structures that support HyperLogLog */
+  std::vector<uint64_t> registers_;
+  int16_t n_bits_;
 };
 
 }  // namespace bustub
