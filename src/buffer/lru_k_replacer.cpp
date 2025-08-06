@@ -32,7 +32,8 @@ auto LRUKReplacer::Evict() -> std::optional<frame_id_t> {
         return fid;
       }
     }
-  } else if (!lru_list_.empty()) {
+  }
+  if (!lru_list_.empty()) {
     // iterate through lru_list_ to find the LRU-K node with the largest backward k-distance
     auto min_iter = lru_list_.begin();
     for (auto it = lru_list_.begin(); it != lru_list_.end(); ++it) {

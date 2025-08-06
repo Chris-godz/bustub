@@ -91,10 +91,11 @@ class FrameHeader {
   /**
    * TODO(P1): You may add any fields or helper functions under here that you think are necessary.
    *
-   * One potential optimization you could make is storing an optional page ID of the page that the `FrameHeader` is
-   * currently storing. This might allow you to skip searching for the corresponding (page ID, frame ID) pair somewhere
-   * else in the buffer pool manager...
+   * @brief One potential optimization you could make is storing an optional page ID of the page that the `FrameHeader`
+   * is currently storing. This might allow you to skip searching for the corresponding (page ID, frame ID) pair
+   * somewhere else in the buffer pool manager...
    */
+  std::optional<page_id_t> page_id_;
 };
 
 /**
@@ -135,7 +136,8 @@ class BufferPoolManager {
   /**
    * @brief The latch protecting the buffer pool's inner data structures.
    *
-   * TODO(P1) We recommend replacing this comment with details about what this latch actually protects.
+   * @note This latch is not used to protect the frames themselves, rather it is used to protect the data structures
+   * that map pages to frames, such as the page table and free frame list.
    */
   std::shared_ptr<std::mutex> bpm_latch_;
 

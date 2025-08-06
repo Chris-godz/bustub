@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "storage/page/page_guard.h"
+#include "common/macros.h"
 
 namespace bustub {
 
@@ -29,7 +30,9 @@ namespace bustub {
 ReadPageGuard::ReadPageGuard(page_id_t page_id, std::shared_ptr<FrameHeader> frame,
                              std::shared_ptr<LRUKReplacer> replacer, std::shared_ptr<std::mutex> bpm_latch)
     : page_id_(page_id), frame_(std::move(frame)), replacer_(std::move(replacer)), bpm_latch_(std::move(bpm_latch)) {
-  UNIMPLEMENTED("TODO(P1): Add implementation.");
+  is_valid_ = true;  // Mark this guard as valid.
+  read_lock_ = std::shared_lock<std::shared_mutex>(frame_->rwlatch_);
+  replacer_->RecordAccess(frame_->frame_id_);
 }
 
 /**
@@ -47,7 +50,16 @@ ReadPageGuard::ReadPageGuard(page_id_t page_id, std::shared_ptr<FrameHeader> fra
  *
  * @param that The other page guard.
  */
-ReadPageGuard::ReadPageGuard(ReadPageGuard &&that) noexcept {}
+ReadPageGuard::ReadPageGuard(ReadPageGuard &&that) noexcept {
+  BUSTUB_ENSURE(that.is_valid_ == true, "moved-from ReadPageGuard should be valid");
+  this->page_id_ = that.page_id_;
+  this->frame_ = std::move(that.frame_);
+  this->replacer_ = std::move(that.replacer_);
+  this->bpm_latch_ = std::move(that.bpm_latch_);
+  this->is_valid_ = that.is_valid_;
+  this->read_lock_ = std::move(that.read_lock_);
+  that.is_valid_ = false;  // Invalidate the moved-from guard.
+}
 
 /**
  * @brief The move assignment operator for `ReadPageGuard`.
@@ -66,7 +78,21 @@ ReadPageGuard::ReadPageGuard(ReadPageGuard &&that) noexcept {}
  * @param that The other page guard.
  * @return ReadPageGuard& The newly valid `ReadPageGuard`.
  */
-auto ReadPageGuard::operator=(ReadPageGuard &&that) noexcept -> ReadPageGuard & { return *this; }
+auto ReadPageGuard::operator=(ReadPageGuard &&that) noexcept -> ReadPageGuard & {
+  if (this != &that) {
+    BUSTUB_ENSURE(that.is_valid_ == true, "moved-from ReadPageGuard should be valid");
+    // BUSTUB_ENSURE(this->is_valid_ == false, "move-assigned-to ReadPageGuard should be invalid");
+    this->Drop();
+    this->page_id_ = that.page_id_;
+    this->frame_ = std::move(that.frame_);
+    this->replacer_ = std::move(that.replacer_);
+    this->bpm_latch_ = std::move(that.bpm_latch_);
+    this->is_valid_ = that.is_valid_;
+    this->read_lock_ = std::move(that.read_lock_);
+    that.is_valid_ = false;  // Invalidate the moved-from guard.
+  }
+  return *this;
+}
 
 /**
  * @brief Gets the page ID of the page this guard is protecting.
@@ -103,7 +129,19 @@ auto ReadPageGuard::IsDirty() const -> bool {
  *
  * TODO(P1): Add implementation.
  */
-void ReadPageGuard::Drop() { UNIMPLEMENTED("TODO(P1): Add implementation."); }
+void ReadPageGuard::Drop() {
+  if (!is_valid_) {
+    return;
+  }
+  read_lock_.unlock();  // Release the read lock on the frame.
+
+  std::scoped_lock latch(*bpm_latch_);
+  frame_->pin_count_.fetch_sub(1);
+  if (frame_->pin_count_.load() == 0) {
+    replacer_->SetEvictable(frame_->frame_id_, true);
+  }
+  is_valid_ = false;
+}
 
 /** @brief The destructor for `ReadPageGuard`. This destructor simply calls `Drop()`. */
 ReadPageGuard::~ReadPageGuard() { Drop(); }
@@ -127,7 +165,11 @@ ReadPageGuard::~ReadPageGuard() { Drop(); }
 WritePageGuard::WritePageGuard(page_id_t page_id, std::shared_ptr<FrameHeader> frame,
                                std::shared_ptr<LRUKReplacer> replacer, std::shared_ptr<std::mutex> bpm_latch)
     : page_id_(page_id), frame_(std::move(frame)), replacer_(std::move(replacer)), bpm_latch_(std::move(bpm_latch)) {
-  UNIMPLEMENTED("TODO(P1): Add implementation.");
+  is_valid_ = true;  // Mark this guard as valid.
+  // Acquire a write lock on the frame to ensure exclusive access to the page data.
+  write_lock_ = std::unique_lock<std::shared_mutex>(frame_->rwlatch_);
+  replacer_->RecordAccess(frame_->frame_id_);
+  frame_->is_dirty_ = true;  // Mark the page as dirty since we are going to write to it.
 }
 
 /**
@@ -145,7 +187,16 @@ WritePageGuard::WritePageGuard(page_id_t page_id, std::shared_ptr<FrameHeader> f
  *
  * @param that The other page guard.
  */
-WritePageGuard::WritePageGuard(WritePageGuard &&that) noexcept {}
+WritePageGuard::WritePageGuard(WritePageGuard &&that) noexcept {
+  BUSTUB_ENSURE(that.is_valid_ == true, "moved-from WritePageGuard should be valid");
+  this->page_id_ = that.page_id_;
+  this->frame_ = std::move(that.frame_);
+  this->replacer_ = std::move(that.replacer_);
+  this->bpm_latch_ = std::move(that.bpm_latch_);
+  this->is_valid_ = that.is_valid_;
+  this->write_lock_ = std::move(that.write_lock_);
+  that.is_valid_ = false;  // Invalidate the moved-from guard.
+}
 
 /**
  * @brief The move assignment operator for `WritePageGuard`.
@@ -164,7 +215,21 @@ WritePageGuard::WritePageGuard(WritePageGuard &&that) noexcept {}
  * @param that The other page guard.
  * @return WritePageGuard& The newly valid `WritePageGuard`.
  */
-auto WritePageGuard::operator=(WritePageGuard &&that) noexcept -> WritePageGuard & { return *this; }
+auto WritePageGuard::operator=(WritePageGuard &&that) noexcept -> WritePageGuard & {
+  if (this != &that) {
+    BUSTUB_ENSURE(that.is_valid_ == true, "moved-from WritePageGuard should be valid");
+    // BUSTUB_ENSURE(this->is_valid_ == false, "moved-to WritePageGuard should be invalid");
+    this->Drop();
+    this->page_id_ = that.page_id_;
+    this->frame_ = std::move(that.frame_);
+    this->replacer_ = std::move(that.replacer_);
+    this->bpm_latch_ = std::move(that.bpm_latch_);
+    this->is_valid_ = that.is_valid_;
+    this->write_lock_ = std::move(that.write_lock_);
+    that.is_valid_ = false;  // Invalidate the moved-from guard.
+  }
+  return *this;
+}
 
 /**
  * @brief Gets the page ID of the page this guard is protecting.
@@ -209,7 +274,19 @@ auto WritePageGuard::IsDirty() const -> bool {
  *
  * TODO(P1): Add implementation.
  */
-void WritePageGuard::Drop() { UNIMPLEMENTED("TODO(P1): Add implementation."); }
+void WritePageGuard::Drop() {
+  if (!is_valid_) {
+    return;
+  }
+  write_lock_.unlock();
+
+  std::scoped_lock latch(*bpm_latch_);  // Hold the BPM lock to ensure thread safety.
+  frame_->pin_count_.fetch_sub(1);
+  if (frame_->pin_count_.load() == 0) {
+    replacer_->SetEvictable(frame_->frame_id_, true);
+  }
+  is_valid_ = false;
+}
 
 /** @brief The destructor for `WritePageGuard`. This destructor simply calls `Drop()`. */
 WritePageGuard::~WritePageGuard() { Drop(); }

@@ -31,7 +31,7 @@ class LRUKNode {
   friend class LRUKReplacer;
 
  public:
-  LRUKNode(frame_id_t fid) : fid_(fid) {}
+  explicit LRUKNode(frame_id_t fid) : fid_(fid) {}
 
  private:
   /** History of last seen K timestamps of this page. Least recent timestamp stored in front. */

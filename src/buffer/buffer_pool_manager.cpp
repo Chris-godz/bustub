@@ -11,6 +11,13 @@
 //===----------------------------------------------------------------------===//
 
 #include "buffer/buffer_pool_manager.h"
+#include <future>
+#include <memory>
+#include <mutex>
+#include <utility>
+#include <vector>
+#include "common/config.h"
+#include "common/macros.h"
 
 namespace bustub {
 
@@ -122,7 +129,11 @@ auto BufferPoolManager::Size() const -> size_t { return num_frames_; }
  *
  * @return The page ID of the newly allocated page.
  */
-auto BufferPoolManager::NewPage() -> page_id_t { UNIMPLEMENTED("TODO(P1): Add implementation."); }
+auto BufferPoolManager::NewPage() -> page_id_t {
+  page_id_t new_page_id = next_page_id_.fetch_add(1);
+  disk_scheduler_->IncreaseDiskSpace(new_page_id + 1);
+  return new_page_id;
+}
 
 /**
  * @brief Removes a page from the database, both on disk and in memory.
@@ -150,7 +161,30 @@ auto BufferPoolManager::NewPage() -> page_id_t { UNIMPLEMENTED("TODO(P1): Add im
  * @param page_id The page ID of the page we want to delete.
  * @return `false` if the page exists but could not be deleted, `true` if the page didn't exist or deletion succeeded.
  */
-auto BufferPoolManager::DeletePage(page_id_t page_id) -> bool { UNIMPLEMENTED("TODO(P1): Add implementation."); }
+auto BufferPoolManager::DeletePage(page_id_t page_id) -> bool {
+  std::scoped_lock latch(*bpm_latch_);
+  auto iter = page_table_.find(page_id);
+  if (iter == page_table_.end()) {
+    // Page does not exist in buffer pool, consider deletion successful
+    return true;
+  }
+  auto frame_id = iter->second;
+  auto frame = frames_[frame_id];
+  if (frame->pin_count_.load() > 0) {
+    // Page is pinned, cannot delete.
+    return false;
+  }
+  // Remove the page from the page table and free frame list.
+  page_table_.erase(iter);
+  free_frames_.push_back(frame_id);
+  // Reset the frame header.
+  frame->Reset();
+  // TODO(chris): Deallocate the page on disk.
+  // disk_scheduler_->DeallocatePage(page_id);
+  // Remove the frame from the replacer.
+  replacer_->Remove(frame_id);
+  return true;
+}
 
 /**
  * @brief Acquires an optional write-locked guard over a page of data. The user can specify an `AccessType` if needed.
@@ -192,7 +226,95 @@ auto BufferPoolManager::DeletePage(page_id_t page_id) -> bool { UNIMPLEMENTED("T
  * returns `std::nullopt`, otherwise returns a `WritePageGuard` ensuring exclusive and mutable access to a page's data.
  */
 auto BufferPoolManager::CheckedWritePage(page_id_t page_id, AccessType access_type) -> std::optional<WritePageGuard> {
-  UNIMPLEMENTED("TODO(P1): Add implementation.");
+  std::unique_lock<std::mutex> latch(*bpm_latch_);
+  // Check if the page is already in memory.
+  auto iter = page_table_.find(page_id);
+  if (iter != page_table_.end()) {
+    // Page is already in memory, return a WritePageGuard.
+    frame_id_t frame_id = iter->second;
+    auto frame = frames_[frame_id];
+    frame->pin_count_.fetch_add(1);
+    replacer_->SetEvictable(frame_id, false);  // Mark the frame as non-evictable.
+    latch.unlock();                            // Release the latch before returning the guard.
+    return WritePageGuard(page_id, frame, replacer_, bpm_latch_);
+  }
+
+  // If the page is not in memory, we need to find a free frame or evict a page.
+  if (!free_frames_.empty()) {
+    // There are free frames available.
+    frame_id_t frame_id = free_frames_.front();
+    free_frames_.pop_front();
+    auto frame = frames_[frame_id];
+    frame->Reset();                            // Reset the frame header.
+    frame->page_id_ = page_id;                 // Set the page ID.
+    frame->pin_count_.store(1);                // Pin the frame.
+    replacer_->SetEvictable(frame_id, false);  // Mark the frame as non-evictable.
+    page_table_[page_id] = frame_id;           // Add to the page table.
+    std::promise<bool> callback;
+    std::future<bool> is_finished = callback.get_future();
+    struct DiskRequest req = {.is_write_ = false,  // Read the page from disk
+                              .data_ = frame->GetDataMut(),
+                              .page_id_ = page_id,
+                              .callback_ = std::move(callback)};
+    disk_scheduler_->Schedule(std::move(req));  // Schedule the disk request to read the page.
+    // wait for the disk request to finish
+    is_finished.wait();
+    latch.unlock();
+    // Return a WritePageGuard for the newly allocated page.
+    return WritePageGuard(page_id, frame, replacer_, bpm_latch_);
+  }
+
+  // No free frames available, we need to evict a page.
+  auto evicted_frame_id_op = replacer_->Evict();
+  if (!evicted_frame_id_op.has_value()) {
+    // No page could be evicted, return std::nullopt.
+    return std::nullopt;
+  }
+  auto evicted_frame_id = evicted_frame_id_op.value();
+  auto frame = frames_[evicted_frame_id];
+
+  // Find the page_id of the evicted frame
+  page_id_t evicted_page_id = INVALID_PAGE_ID;
+  if (frame->page_id_.has_value()) {
+    evicted_page_id = frame->page_id_.value();
+  }
+
+  // If the evicted page is dirty, write it back to disk first
+  if (frame->is_dirty_) {
+    std::promise<bool> write_callback;
+    std::future<bool> write_finished = write_callback.get_future();
+    struct DiskRequest write_req = {.is_write_ = true,
+                                    .data_ = frame->GetDataMut(),
+                                    .page_id_ = evicted_page_id,
+                                    .callback_ = std::move(write_callback)};
+    disk_scheduler_->Schedule(std::move(write_req));
+
+    // 修复：持有锁直到写操作完成
+    write_finished.wait();
+  }
+
+  // Remove evicted page from page table
+  if (evicted_page_id != INVALID_PAGE_ID) {
+    page_table_.erase(evicted_page_id);
+  }
+
+  // Setup the frame for new page
+  page_table_[page_id] = evicted_frame_id;           // Add the new page to the page table.
+  frame->Reset();                                    // Reset the frame header.
+  frame->page_id_ = page_id;                         // Set the new page ID.
+  frame->pin_count_.store(1);                        // Pin the frame.
+  replacer_->SetEvictable(evicted_frame_id, false);  // Mark the frame as non-evictable.
+
+  std::promise<bool> callback;
+  std::future<bool> is_finished = callback.get_future();
+  struct DiskRequest req = {
+      .is_write_ = false, .data_ = frame->GetDataMut(), .page_id_ = page_id, .callback_ = std::move(callback)};
+  disk_scheduler_->Schedule(std::move(req));
+
+  // 修复：持有锁直到读操作完成
+  is_finished.wait();
+  latch.unlock();
+  return WritePageGuard(page_id, frame, replacer_, bpm_latch_);
 }
 
 /**
@@ -220,7 +342,93 @@ auto BufferPoolManager::CheckedWritePage(page_id_t page_id, AccessType access_ty
  * returns `std::nullopt`, otherwise returns a `ReadPageGuard` ensuring shared and read-only access to a page's data.
  */
 auto BufferPoolManager::CheckedReadPage(page_id_t page_id, AccessType access_type) -> std::optional<ReadPageGuard> {
-  UNIMPLEMENTED("TODO(P1): Add implementation.");
+  std::unique_lock<std::mutex> latch(*bpm_latch_);
+  // Check if the page is already in memory.
+  auto iter = page_table_.find(page_id);
+  if (iter != page_table_.end()) {
+    // Page is already in memory, return a ReadPageGuard.
+    frame_id_t frame_id = iter->second;
+    auto frame = frames_[frame_id];
+    frame->pin_count_.fetch_add(1);
+    replacer_->SetEvictable(frame_id, false);  // Mark the frame as non-evictable.
+    latch.unlock();                            // Release the latch before returning the guard.
+    return ReadPageGuard(page_id, frame, replacer_, bpm_latch_);
+  }
+
+  // If the page is not in memory, we need to find a free frame or evict a page.
+  if (!free_frames_.empty()) {
+    // There are free frames available.
+    frame_id_t frame_id = free_frames_.front();
+    free_frames_.pop_front();
+    auto frame = frames_[frame_id];
+    frame->Reset();                            // Reset the frame header.
+    frame->page_id_ = page_id;                 // Set the page ID.
+    frame->pin_count_.store(1);                // Pin the frame.
+    replacer_->SetEvictable(frame_id, false);  // Mark the frame as non-evictable.
+    page_table_[page_id] = frame_id;           // Add to the page table.
+
+    std::promise<bool> callback;
+    std::future<bool> is_finished = callback.get_future();
+    struct DiskRequest req = {
+        .is_write_ = false, .data_ = frame->GetDataMut(), .page_id_ = page_id, .callback_ = std::move(callback)};
+    disk_scheduler_->Schedule(std::move(req));  // Schedule the disk request to read the page.
+    // wait for the disk request to finish
+    is_finished.wait();
+    latch.unlock();
+    return ReadPageGuard(page_id, frame, replacer_, bpm_latch_);
+  }
+
+  // No free frames available, we need to evict a page.
+  auto evicted_frame_id_op = replacer_->Evict();
+  if (!evicted_frame_id_op.has_value()) {
+    // No page could be evicted, return std::nullopt.
+    return std::nullopt;
+  }
+  auto evicted_frame_id = evicted_frame_id_op.value();
+  auto frame = frames_[evicted_frame_id];
+
+  // Find the page_id of the evicted frame
+  page_id_t evicted_page_id = INVALID_PAGE_ID;
+  if (frame->page_id_.has_value()) {
+    evicted_page_id = frame->page_id_.value();
+  }
+
+  // If the evicted page is dirty, write it back to disk first
+  if (frame->is_dirty_) {
+    std::promise<bool> write_callback;
+    std::future<bool> write_finished = write_callback.get_future();
+    struct DiskRequest write_req = {.is_write_ = true,
+                                    .data_ = frame->GetDataMut(),
+                                    .page_id_ = evicted_page_id,
+                                    .callback_ = std::move(write_callback)};
+    disk_scheduler_->Schedule(std::move(write_req));
+
+    // 修复：持有锁直到写操作完成
+    write_finished.wait();
+  }
+
+  // Remove evicted page from page table
+  if (evicted_page_id != INVALID_PAGE_ID) {
+    page_table_.erase(evicted_page_id);
+  }
+
+  // Setup the frame for new page
+  page_table_[page_id] = evicted_frame_id;  // Add the new page to the page table.
+  frame->Reset();
+  frame->page_id_ = page_id;
+  frame->pin_count_.store(1);
+  replacer_->SetEvictable(evicted_frame_id, false);  // Mark the frame as non-evictable.
+
+  std::promise<bool> callback;
+  std::future<bool> is_finished = callback.get_future();
+  struct DiskRequest req = {
+      .is_write_ = false, .data_ = frame->GetDataMut(), .page_id_ = page_id, .callback_ = std::move(callback)};
+  disk_scheduler_->Schedule(std::move(req));
+
+  // 修复：持有锁直到读操作完成
+  is_finished.wait();
+  latch.unlock();
+  return ReadPageGuard(page_id, frame, replacer_, bpm_latch_);
 }
 
 /**
@@ -289,7 +497,36 @@ auto BufferPoolManager::ReadPage(page_id_t page_id, AccessType access_type) -> R
  * @param page_id The page ID of the page to be flushed.
  * @return `false` if the page could not be found in the page table, otherwise `true`.
  */
-auto BufferPoolManager::FlushPage(page_id_t page_id) -> bool { UNIMPLEMENTED("TODO(P1): Add implementation."); }
+auto BufferPoolManager::FlushPage(page_id_t page_id) -> bool {
+  std::unique_lock<std::mutex> latch(*bpm_latch_);
+  auto iter = page_table_.find(page_id);
+  if (iter == page_table_.end()) {
+    // Page is not in memory, cannot flush.
+    return false;
+  }
+
+  frame_id_t frame_id = iter->second;
+  auto frame = frames_[frame_id];
+
+  if (!frame->is_dirty_) {
+    // Page is not dirty, nothing to flush.
+    return true;
+  }
+  // Page is dirty, we need to flush it to disk.
+  std::promise<bool> callback;
+  std::future<bool> is_finished = callback.get_future();
+  struct DiskRequest req = {
+      .is_write_ = true, .data_ = frame->GetDataMut(), .page_id_ = page_id, .callback_ = std::move(callback)};
+  disk_scheduler_->Schedule(std::move(req));  // Schedule the disk request to write the page.
+
+  // wait for the disk request to finish
+  latch.unlock();
+  is_finished.wait();
+  latch.lock();
+
+  frame->is_dirty_ = false;  // Mark the page as not dirty after flushing.
+  return true;
+}
 
 /**
  * @brief Flushes all page data that is in memory to disk.
@@ -301,7 +538,36 @@ auto BufferPoolManager::FlushPage(page_id_t page_id) -> bool { UNIMPLEMENTED("TO
  *
  * TODO(P1): Add implementation
  */
-void BufferPoolManager::FlushAllPages() { UNIMPLEMENTED("TODO(P1): Add implementation."); }
+void BufferPoolManager::FlushAllPages() {
+  std::unique_lock<std::mutex> latch(*bpm_latch_);
+  std::vector<std::pair<page_id_t, std::future<bool>>> pages_to_flush;
+
+  for (const auto &pair : page_table_) {
+    page_id_t page_id = pair.first;
+    auto frame = frames_[pair.second];
+    if (frame->is_dirty_) {
+      // If the page is dirty, flush it to disk.
+      std::promise<bool> callback;
+      std::future<bool> is_finished = callback.get_future();
+      struct DiskRequest req = {
+          .is_write_ = true, .data_ = frame->GetDataMut(), .page_id_ = page_id, .callback_ = std::move(callback)};
+      disk_scheduler_->Schedule(std::move(req));  // Schedule the disk request to write the page.
+      pages_to_flush.emplace_back(page_id, std::move(is_finished));
+    }
+  }
+  // Wait for all flush requests to complete.
+  latch.unlock();
+  for (auto &pair : pages_to_flush) {
+    pair.second.wait();  // Wait for the flush to complete.
+  }
+  latch.lock();
+
+  // After flushing, mark all pages as not dirty.
+  for (const auto &pair : page_table_) {
+    auto frame = frames_[pair.second];
+    frame->is_dirty_ = false;
+  }
+}
 
 /**
  * @brief Retrieves the pin count of a page. If the page does not exist in memory, return `std::nullopt`.
@@ -319,16 +585,23 @@ void BufferPoolManager::FlushAllPages() { UNIMPLEMENTED("TODO(P1): Add implement
  * page we want to look at. Instead, you can simply use an atomic `load` to safely load the value stored. You will still
  * need to take the buffer pool latch, however.
  *
- * Again, if you are unfamiliar with atomic types, see the official C++ docs
- * [here](https://en.cppreference.com/w/cpp/atomic/atomic).
- *
  * TODO(P1): Add implementation
  *
  * @param page_id The page ID of the page we want to get the pin count of.
  * @return std::optional<size_t> The pin count if the page exists, otherwise `std::nullopt`.
  */
 auto BufferPoolManager::GetPinCount(page_id_t page_id) -> std::optional<size_t> {
-  UNIMPLEMENTED("TODO(P1): Add implementation.");
+  std::unique_lock<std::mutex> latch(*bpm_latch_);
+  auto iter = page_table_.find(page_id);
+  if (iter == page_table_.end()) {
+    // Page does not exist in memory.
+    return std::nullopt;
+  }
+
+  frame_id_t frame_id = iter->second;
+  auto frame = frames_[frame_id];
+  // Return the pin count of the frame.
+  return frame->pin_count_.load();
 }
 
 }  // namespace bustub
