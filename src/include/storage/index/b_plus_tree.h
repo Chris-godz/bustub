@@ -26,6 +26,7 @@
 #include "storage/page/b_plus_tree_header_page.h"
 #include "storage/page/b_plus_tree_internal_page.h"
 #include "storage/page/b_plus_tree_leaf_page.h"
+#include "storage/page/b_plus_tree_page.h"
 #include "storage/page/page_guard.h"
 
 namespace bustub {
@@ -46,6 +47,9 @@ class Context {
 
   // Save the root page id here so that it's easier to know if the current page is the root page.
   page_id_t root_page_id_{INVALID_PAGE_ID};
+
+  // Store the index of the pages in internal pages
+  std::deque<int> index_set_;
 
   // Store the write guards of the pages that you're modifying here.
   std::deque<WritePageGuard> write_set_;
@@ -78,11 +82,36 @@ class BPlusTree {
   // Remove a key and its value from this B+ tree.
   void Remove(const KeyType &key);
 
+  // When first insert into an empty tree, we need to initialize the tree.
+  void BPTreeInit(BPlusTreeHeaderPage *header_page, const KeyType &key, const ValueType &value);
+
+  // Helper function to find the first index i so that array[i] >= key
+  auto KeyBinarySearch(const BPlusTreePage *page, const KeyType &key) -> int;
+
+  // Helper function to find the insert index in the leaf page
+  auto FindInsertIndexInLeafPage(const LeafPage *leaf_page, const KeyType &key) -> int;
+
   // Return the value associated with a given key
   auto GetValue(const KeyType &key, std::vector<ValueType> *result) -> bool;
 
   // Return the page id of the root node
   auto GetRootPageId() -> page_id_t;
+
+  // Handle the case when an internal page needs to steel from its left sibling
+  void BorrowFromLeft(BPlusTreePage *op_write_page, BPlusTreePage *left_page, BPlusTreePage *parent_page,
+                      int internal_index);
+
+  // Handle the case when an internal page needs to steel from its right sibling
+  void BorrowFromRight(BPlusTreePage *op_write_page, BPlusTreePage *right_page, BPlusTreePage *parent_page,
+                       int internal_index);
+
+  // Handle the case when an internal page needs to merge with its left sibling
+  void MergeWithLeft(BPlusTreePage *op_write_page, BPlusTreePage *left_page, BPlusTreePage *parent_page,
+                     int internal_index);
+
+  // Handle the case when an internal page needs to merge with its right sibling
+  void MergeWithRight(BPlusTreePage *op_write_page, BPlusTreePage *right_page, BPlusTreePage *parent_page,
+                      int internal_index);
 
   // Index iterator
   auto Begin() -> INDEXITERATOR_TYPE;

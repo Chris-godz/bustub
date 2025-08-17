@@ -27,7 +27,7 @@ using bustub::DiskManagerUnlimitedMemory;
 /**
  * (Fall 2024) You should pass this test after finishing insertion and point search.
  */
-TEST(BPlusTreeTests, DISABLED_BasicScaleTest) {  // NOLINT
+TEST(BPlusTreeTests, BasicScaleTest) {  // NOLINT
   // create KeyComparator and index schema
   auto key_schema = ParseCreateStatement("a bigint");
   GenericComparator<8> comparator(key_schema.get());
@@ -66,6 +66,38 @@ TEST(BPlusTreeTests, DISABLED_BasicScaleTest) {  // NOLINT
     int64_t value = key & 0xFFFFFFFF;
     ASSERT_EQ(rids[0].GetSlotNum(), value);
   }
+  delete bpm;
+}
+
+TEST(BPlusTreeTests, BinarySearchTest) {
+  // create KeyComparator and index schema
+  auto key_schema = ParseCreateStatement("a bigint");
+  GenericComparator<8> comparator(key_schema.get());
+
+  auto disk_manager = std::make_unique<DiskManagerUnlimitedMemory>();
+  auto *bpm = new BufferPoolManager(50, disk_manager.get());
+  // allocate header_page
+  page_id_t page_id = bpm->NewPage();
+  // create b+ tree
+  BPlusTree<GenericKey<8>, RID, GenericComparator<8>> tree("foo_pk", page_id, bpm, comparator, 2, 3);
+  GenericKey<8> index_key;
+
+  page_id = bpm->NewPage();
+  WritePageGuard guard = bpm->WritePage(page_id);
+  auto page = guard.AsMut<BPlusTreeInternalPage<GenericKey<8>, page_id_t, GenericComparator<8>>>();
+
+  // 1 3 4 5 6 8 9 12 14
+  page->Init(12);
+  page->SetSize(10);  // 设置大小为10，因为需要索引0-9
+  int arr[] = {1, 3, 4, 5, 6, 8, 9, 12, 14};
+  for (int i = 0; i < 9; i++) {
+    index_key.SetFromInteger(arr[i]);
+    page->SetKeyAt(i + 1, index_key);
+  }
+
+  index_key.SetFromInteger(7);
+  EXPECT_EQ(tree.KeyBinarySearch(page, index_key), 5);
+
   delete bpm;
 }
 }  // namespace bustub

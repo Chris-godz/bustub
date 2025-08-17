@@ -68,6 +68,13 @@ class BPlusTreeInternalPage : public BPlusTreePage {
   void SetKeyAt(int index, const KeyType &key);
 
   /**
+   * @param index The index of the value to get
+   * @return Value at index
+   */
+  void SetValueAt(int index, const ValueType &value);
+
+  void PushBack(const KeyType &key, const ValueType &value);
+  /**
    * @param value The value to search for
    * @return The index that corresponds to the specified value
    */

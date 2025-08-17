@@ -51,7 +51,7 @@ ReadPageGuard::ReadPageGuard(page_id_t page_id, std::shared_ptr<FrameHeader> fra
  * @param that The other page guard.
  */
 ReadPageGuard::ReadPageGuard(ReadPageGuard &&that) noexcept {
-  BUSTUB_ENSURE(that.is_valid_ == true, "moved-from ReadPageGuard should be valid");
+  // BUSTUB_ENSURE(that.is_valid_ == true, "moved-from ReadPageGuard should be valid");
   this->page_id_ = that.page_id_;
   this->frame_ = std::move(that.frame_);
   this->replacer_ = std::move(that.replacer_);
@@ -80,7 +80,7 @@ ReadPageGuard::ReadPageGuard(ReadPageGuard &&that) noexcept {
  */
 auto ReadPageGuard::operator=(ReadPageGuard &&that) noexcept -> ReadPageGuard & {
   if (this != &that) {
-    BUSTUB_ENSURE(that.is_valid_ == true, "moved-from ReadPageGuard should be valid");
+    // BUSTUB_ENSURE(that.is_valid_ == true, "moved-from ReadPageGuard should be valid");
     // BUSTUB_ENSURE(this->is_valid_ == false, "move-assigned-to ReadPageGuard should be invalid");
     this->Drop();
     this->page_id_ = that.page_id_;

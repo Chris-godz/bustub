@@ -24,7 +24,7 @@ namespace bustub {
 
 using bustub::DiskManagerUnlimitedMemory;
 
-TEST(BPlusTreeTests, DISABLED_DeleteTestNoIterator) {
+TEST(BPlusTreeTests, DeleteTestNoIterator) {
   // create KeyComparator and index schema
   auto key_schema = ParseCreateStatement("a bigint");
   GenericComparator<8> comparator(key_schema.get());
@@ -91,7 +91,7 @@ TEST(BPlusTreeTests, DISABLED_DeleteTestNoIterator) {
   delete bpm;
 }
 
-TEST(BPlusTreeTests, DISABLED_SequentialEdgeMixTest) {  // NOLINT
+TEST(BPlusTreeTests, SequentialEdgeMixTest) {  // NOLINT
   // create KeyComparator and index schema
   auto key_schema = ParseCreateStatement("a bigint");
   GenericComparator<8> comparator(key_schema.get());
@@ -138,10 +138,40 @@ TEST(BPlusTreeTests, DISABLED_SequentialEdgeMixTest) {  // NOLINT
     keys = {4, 14, 6, 2, 15, -2, -1, 3, 5, 25, 20};
     for (auto key : keys) {
       index_key.SetFromInteger(key);
+      std::cout << "Before removing key: " << key << ", inserted size: " << inserted.size()
+                << ", deleted size: " << deleted.size() << std::endl;
       tree.Remove(index_key);
       deleted.push_back(key);
       inserted.erase(std::find(inserted.begin(), inserted.end(), key));
+      std::cout << "After removing key: " << key << ", inserted size: " << inserted.size()
+                << ", deleted size: " << deleted.size() << std::endl;
       res = TreeValuesMatch<GenericKey<8>, RID, GenericComparator<8>>(tree, inserted, deleted);
+      if (!res) {
+        std::cout << "FAILED after removing key: " << key << std::endl;
+        // 详细检查哪些键验证失败
+        std::vector<RID> rids;
+        GenericKey<8> index_key;
+        std::cout << "Checking inserted keys:" << std::endl;
+        for (auto &k : inserted) {
+          rids.clear();
+          index_key.SetFromInteger(k);
+          tree.GetValue(index_key, &rids);
+          std::cout << "Key " << k << ": found " << rids.size() << " results" << std::endl;
+          if (rids.size() != 1) {
+            std::cout << "  ERROR: Expected 1 result for inserted key " << k << std::endl;
+          }
+        }
+        std::cout << "Checking deleted keys:" << std::endl;
+        for (auto &k : deleted) {
+          rids.clear();
+          index_key.SetFromInteger(k);
+          tree.GetValue(index_key, &rids);
+          std::cout << "Key " << k << ": found " << rids.size() << " results" << std::endl;
+          if (!rids.empty()) {
+            std::cout << "  ERROR: Expected 0 results for deleted key " << k << std::endl;
+          }
+        }
+      }
       ASSERT_TRUE(res);
     }
   }
