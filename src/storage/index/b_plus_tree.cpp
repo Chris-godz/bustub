@@ -824,61 +824,59 @@ void BPLUSTREE_TYPE::Remove(const KeyType &key) {
     }
 
     // Get parent node (second to last in write_set)
-    auto it = ctx.write_set_.rbegin();
-    ++it;
-    auto parent_page = it->AsMut<InternalPage>();
+    InternalPage* parent_page = ctx.write_set_[ctx.write_set_.size() - 2].AsMut<InternalPage>();
     int index = ctx.index_set_.back();
 
     // Try borrowing from left sibling first
     if (index > 0) {
       WritePageGuard left_guard = bpm_->WritePage(parent_page->ValueAt(index - 1));
       auto left_page = left_guard.AsMut<BPlusTreePage>();
-      ctx.write_set_.push_back(std::move(left_guard));
+      // ctx.write_set_.push_back(std::move(left_guard));
       if (left_page->GetSize() > left_page->GetMinSize()) {
         BorrowFromLeft(page, left_page, parent_page, index);
         return;
       }
       // Release left guard if no borrowing occurred
-      ctx.write_set_.pop_back();
+      // ctx.write_set_.pop_back();
     }
 
     // Try borrowing from right sibling
     if (index < parent_page->GetSize() - 1) {
       WritePageGuard right_guard = bpm_->WritePage(parent_page->ValueAt(index + 1));
       auto right_page = right_guard.AsMut<BPlusTreePage>();
-      ctx.write_set_.push_back(std::move(right_guard));
+      // ctx.write_set_.push_back(std::move(right_guard));
       if (right_page->GetSize() > right_page->GetMinSize()) {
         BorrowFromRight(page, right_page, parent_page, index);
         return;
       }
       // Release right guard if no borrowing occurred
-      ctx.write_set_.pop_back();
+      // ctx.write_set_.pop_back();
     }
 
     // Cannot borrow, try merging with left sibling
     if (index > 0) {
       WritePageGuard left_guard = bpm_->WritePage(parent_page->ValueAt(index - 1));
       auto left_page = left_guard.AsMut<BPlusTreePage>();
-      ctx.write_set_.push_back(std::move(left_guard));
+      //ctx.write_set_.push_back(std::move(left_guard));
       MergeWithLeft(page, left_page, parent_page, index);
-      now_page_id = ctx.write_set_.back().GetPageId();
-      ctx.write_set_.pop_back();
+      now_page_id = left_guard.GetPageId();
+      // ctx.write_set_.pop_back();
       // Delete the merged page
-      page_id_t page_id = ctx.write_set_.back().GetPageId();
+      // page_id_t page_id = ctx.write_set_.back().GetPageId();
       ctx.write_set_.pop_back();
-      bpm_->DeletePage(page_id);
+      // bpm_->DeletePage(page_id);
     } else {
       // If cannot merge left (index is 0), merge with right sibling
       WritePageGuard right_guard = bpm_->WritePage(parent_page->ValueAt(index + 1));
       auto right_page = right_guard.AsMut<BPlusTreePage>();
-      ctx.write_set_.push_back(std::move(right_guard));
+      //ctx.write_set_.push_back(std::move(right_guard));
       MergeWithRight(page, right_page, parent_page, index);
       // Delete the right merged page
-      page_id_t page_id = ctx.write_set_.back().GetPageId();
-      ctx.write_set_.pop_back();
+      // page_id_t page_id = ctx.write_set_.back().GetPageId();
+      //ctx.write_set_.pop_back();
       now_page_id = ctx.write_set_.back().GetPageId();
       ctx.write_set_.pop_back();
-      bpm_->DeletePage(page_id);
+      // bpm_->DeletePage(page_id);
     }
 
     ctx.index_set_.pop_back();
